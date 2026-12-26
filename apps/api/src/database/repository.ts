@@ -1,6 +1,31 @@
 import { Database } from "bun:sqlite";
+import { lstatSync } from "node:fs";
 import type { PadronRecord, SnapshotMetadata } from "../padron/types";
-import { validateSnapshot } from "./validate";
+import { readSnapshotMetadata, validateSnapshotDatabase } from "./validate";
+
+const PACKAGED_SNAPSHOT = "/app/data/padron.sqlite";
+const VALIDATED_SNAPSHOT = "/app/.validated-padron.sqlite";
+
+function isPackagedSnapshot(path: string): boolean {
+  if (path !== PACKAGED_SNAPSHOT) return false;
+
+  // Docker creates the hard link only after validation. An override or bind
+  // mount at the default path must still reference that same file.
+  try {
+    const file = lstatSync(path, { bigint: true });
+    const validated = lstatSync(VALIDATED_SNAPSHOT, { bigint: true });
+    return (
+      file.isFile() &&
+      validated.isFile() &&
+      file.uid === 0n &&
+      (file.mode & 0o222n) === 0n &&
+      file.dev === validated.dev &&
+      file.ino === validated.ino
+    );
+  } catch {
+    return false;
+  }
+}
 
 export class SqlitePadronRepository {
   readonly #database: Database;
@@ -8,18 +33,27 @@ export class SqlitePadronRepository {
   readonly #snapshotMetadata: SnapshotMetadata;
   #ready = true;
 
-  private constructor(path: string, metadata: SnapshotMetadata) {
-    this.#snapshotMetadata = metadata;
+  private constructor(path: string) {
+    const packaged = isPackagedSnapshot(path);
     this.#database = new Database(path, { readonly: true, strict: true });
-    this.#lookup = this.#database.prepare<PadronRecord, [string]>(`
-      SELECT ruc, nombre, estado, condicion, ubigeo, domicilio
-      FROM ruc
-      WHERE ruc = ?1
-    `);
+    try {
+      this.#snapshotMetadata = packaged
+        ? readSnapshotMetadata(this.#database)
+        : validateSnapshotDatabase(this.#database);
+      this.#lookup = this.#database.prepare<PadronRecord, [string]>(`
+        SELECT ruc, nombre, estado, condicion, ubigeo, domicilio
+        FROM ruc
+        WHERE ruc = ?1
+      `);
+      if (packaged) this.#lookup.get("");
+    } catch (error) {
+      this.#database.close();
+      throw error;
+    }
   }
 
   static open(path: string): SqlitePadronRepository {
-    return new SqlitePadronRepository(path, validateSnapshot(path));
+    return new SqlitePadronRepository(path);
   }
 
   lookup(ruc: string): PadronRecord | null {

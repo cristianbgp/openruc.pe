@@ -122,6 +122,9 @@ test("rejects metadata whose record count differs from SQLite", async () => {
   expect(() => validateSnapshot(path)).toThrow(
     "Metadata record count 2 does not match SQLite count 1",
   );
+  expect(() => SqlitePadronRepository.open(path)).toThrow(
+    "Metadata record count 2 does not match SQLite count 1",
+  );
 });
 
 test("rejects malformed source metadata and negative counters", async () => {
